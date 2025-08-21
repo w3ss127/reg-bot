@@ -20,6 +20,76 @@ async def wait_until_timestamp(timestamp):
         await asyncio.sleep(0.5)
 
 
+async def get_block_timestamp(subtensor, block_number):
+    """Get timestamp for a specific block"""
+    try:
+        # Try to query timestamp directly from storage
+        block_hash = await subtensor.substrate.get_block_hash(block_number)
+        
+        # Try to get timestamp from Timestamp pallet
+        try:
+            timestamp_query = await subtensor.substrate.query(
+                module='Timestamp',
+                storage_function='Now',
+                block_hash=block_hash
+            )
+            if timestamp_query and hasattr(timestamp_query, 'value'):
+                timestamp_ms = timestamp_query.value
+                return datetime.fromtimestamp(timestamp_ms / 1000.0)
+        except Exception:
+            pass
+        
+        # Alternative: try to get block and extract timestamp
+        try:
+            block_data = await subtensor.substrate.get_block(block_hash=block_hash)
+            
+            # Try different possible block data structures
+            if isinstance(block_data, dict):
+                if 'block' in block_data:
+                    block = block_data['block']
+                else:
+                    block = block_data
+                    
+                # Look for timestamp in header
+                if 'header' in block and 'timestamp' in block['header']:
+                    timestamp_ms = block['header']['timestamp']
+                    return datetime.fromtimestamp(timestamp_ms / 1000.0)
+                
+                # Look for timestamp in extrinsics
+                if 'extrinsics' in block:
+                    for extrinsic in block['extrinsics']:
+                        if isinstance(extrinsic, dict):
+                            # Check for timestamp method call
+                            if ('method' in extrinsic and 
+                                isinstance(extrinsic['method'], dict) and
+                                extrinsic['method'].get('method') == 'set' and
+                                'args' in extrinsic['method']):
+                                args = extrinsic['method']['args']
+                                if isinstance(args, dict) and 'now' in args:
+                                    timestamp_ms = args['now']
+                                    return datetime.fromtimestamp(timestamp_ms / 1000.0)
+                                elif isinstance(args, list) and len(args) > 0:
+                                    if isinstance(args[0], dict) and 'now' in args[0]:
+                                        timestamp_ms = args[0]['now']
+                                        return datetime.fromtimestamp(timestamp_ms / 1000.0)
+        except Exception:
+            pass
+            
+    except Exception as e:
+        print(f"Error getting block timestamp: {e}")
+    
+    # Final fallback: estimate timestamp based on current time and block difference
+    try:
+        current_block = await subtensor.get_current_block()
+        current_time = datetime.now()
+        block_diff = current_block - block_number
+        estimated_time = current_time - timedelta(seconds=block_diff * 12)  # 12 seconds per block
+        return estimated_time
+    except Exception:
+        # Ultimate fallback
+        return datetime.now()
+
+
 async def register_single_miner(subtensor, wallet, netuid, idx, block_id):
     try:
         print(f"{idx} Start track time: {time.time()}")
@@ -87,7 +157,7 @@ async def register_single_miner(subtensor, wallet, netuid, idx, block_id):
 
     except Exception as e:
         print(
-            f"{id} Error registering hotkey {wallet.hotkey.ss58_address} to netuid {netuid}: {e}"
+            f"{idx} Error registering hotkey {wallet.hotkey.ss58_address} to netuid {netuid}: {e}"
         )
 
 
@@ -110,8 +180,11 @@ async def register_miner(wallets, network, netuid):
     )
     print(f"Last update block: {last_adjustment_block.value}")
     print(f"Next update block: {next_registration_block}")
-    current_block_timestamp = await subtensor.get_timestamp(block=current_block_number)
+    
+    # Use the custom get_block_timestamp function
+    current_block_timestamp = await get_block_timestamp(subtensor, current_block_number)
     print(f"Time: {int(current_block_timestamp.timestamp() * 1000)} {int(time.time() * 1000)} {time.time() - current_block_timestamp.timestamp()}")
+    
     next_update_timestamp = current_block_timestamp + timedelta(
         # seconds=12
         seconds=12
@@ -168,12 +241,12 @@ def main():
     COLD_KEY = os.getenv("COLD_KEY")
 
     wallets = [
-        Wallet(name="dr-main-1", hotkey="hot-1", path=WALLET_PATH),
-        Wallet(name="dr-main-2", hotkey="hot-1", path=WALLET_PATH),
-        Wallet(name="dr-main-3", hotkey="hot-1", path=WALLET_PATH)
+        Wallet(name="sn44_mine", hotkey="htk_mine", path=WALLET_PATH),
+        Wallet(name="sn33_mine", hotkey="uhtk_1", path=WALLET_PATH),
+        Wallet(name="sn120_mine", hotkey="nhtk_1", path=WALLET_PATH)
     ]
-    # for wallet in wallets:
-    #     wallet.coldkey_file.decrypt(WALLET_PWD)  # password
+    for wallet in wallets:
+        wallet.coldkey_file.decrypt(WALLET_PWD)  # password
     asyncio.run(register_miner(wallets, "finney", netuid))
 
 
